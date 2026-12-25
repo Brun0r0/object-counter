@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Diagnóstico de precisão</title>
+<meta name="theme-color" content="#14181d">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/diagnostics.js"></script>
+</head>
+<body>
+<main class="screen">
+  <a href="./">Voltar ao contador</a>
+  <h1>Diagnóstico de precisão</h1>
+  <p class="lead">Escolha as fotos de teste e o CSV com a contagem feita à mão. Tudo roda neste aparelho.</p>
+  <div class="capture">
+    <label class="button"><span id="photos-label">Escolher fotos</span>
+      <input id="photos" type="file" accept="image/*" multiple>
+    </label>
+    <label class="button"><span id="labels-label">Escolher CSV</span>
+      <input id="labels" type="file" accept=".csv,text/csv,text/plain">
+    </label>
+    <button id="run" class="primary" type="button" disabled>Avaliar</button>
+  </div>
+  <p id="progress" class="status" role="status"></p>
+  <div id="summary" class="table-scroll"></div>
+  <div id="details" class="table-scroll"></div>
+  <section>
+    <h2>Formato do CSV</h2>
+    <p class="status">O retângulo do exemplo usa pixels da foto original. No iPhone, escolha as fotos pelo app Arquivos: a Fototeca pode trocar os nomes.</p>
+    <pre>arquivo,tipo,dificuldade,contagem_real,exemplar_x,exemplar_y,exemplar_largura,exemplar_altura
+foto_001.jpg,parafuso,facil,42,512,300,64,40</pre>
+  </section>
+</main>
+</body>
+</html>

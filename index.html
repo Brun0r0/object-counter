@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Contador de Objetos</title>
+<meta name="description" content="Conte objetos em uma foto a partir de um exemplo, sem internet.">
+<meta name="theme-color" content="#14181d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Contador">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+
+<main id="home" class="screen">
+  <h1>Contador de Objetos</h1>
+  <p class="lead">Espalhe as peças sobre um fundo liso, sem sombra forte e sem encostar umas nas outras.</p>
+  <div class="capture">
+    <label class="button primary">Tirar foto
+      <input id="camera" type="file" accept="image/*" capture="environment">
+    </label>
+    <label class="button">Escolher foto
+      <input id="library" type="file" accept="image/*">
+    </label>
+  </div>
+  <p id="offline-status" class="status" role="status">Preparando uso sem internet…</p>
+  <p id="install-tip" class="status" hidden>Para instalar no iPhone: abra no Safari, toque em Compartilhar e em “Adicionar à Tela de Início”.</p>
+
+  <section aria-labelledby="history-title">
+    <h2 id="history-title">Contagens salvas</h2>
+    <p id="history-empty" class="status">As contagens que você salvar aparecem aqui.</p>
+    <ul id="history"></ul>
+  </section>
+  <footer><a href="diagnostics.html">Diagnóstico de precisão</a></footer>
+</main>
+
+<main id="editor" class="screen" hidden>
+  <header>
+    <button id="back" class="quiet" type="button">Voltar</button>
+    <p id="total" aria-live="polite"></p>
+    <button id="markers-toggle" class="quiet" type="button" aria-pressed="false">Ocultar</button>
+  </header>
+  <p id="hint"></p>
+  <div id="stage">
+    <canvas id="photo" aria-label="Foto"></canvas>
+    <div id="busy" role="status" hidden><span class="spinner"></span><span id="busy-text"></span></div>
+  </div>
+  <p id="warning" role="alert" hidden></p>
+
+  <div id="mark-controls" class="controls">
+    <button id="mark-undo" type="button">Apagar exemplo</button>
+    <button id="count" class="primary" type="button">Contar</button>
+  </div>
+
+  <div id="result-controls" hidden>
+    <label id="sensitivity-row">Sensibilidade
+      <span>Menos</span><input id="sensitivity" type="range" min="0" max="100" value="50"><span>Mais</span>
+    </label>
+    <div class="controls">
+      <button id="remark" type="button">Exemplo</button>
+      <button id="undo" type="button">Desfazer</button>
+      <button id="save" class="primary" type="button">Salvar</button>
+    </div>
+  </div>
+
+  <div id="saved-controls" class="controls" hidden>
+    <button id="delete" class="danger" type="button">Excluir contagem</button>
+  </div>
+</main>
+
+<dialog id="save-dialog">
+  <form method="dialog">
+    <h2>Salvar contagem</h2>
+    <label>Nome (opcional)
+      <input id="save-name" type="text" maxlength="80" autocomplete="off" placeholder="Parafusos M6, caixa 3">
+    </label>
+    <div class="controls">
+      <button value="cancel" formnovalidate>Cancelar</button>
+      <button value="save" class="primary">Salvar</button>
+    </div>
+  </form>
+</dialog>
+
+<p id="toast" role="status" hidden></p>
+</body>
+</html>
