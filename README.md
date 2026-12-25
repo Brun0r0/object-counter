@@ -5,7 +5,7 @@ Offline PWA that counts objects in a photo from one example you mark on the imag
 1. Take a photo or choose one.
 2. Drag a rectangle around one object (up to three examples if they vary in colour or position).
 3. Check the numbered markers. Tap a marker to remove it, tap an object to add it, or move the sensitivity slider.
-4. Save the count to the on-device history.
+4. Save the count to the on-device history, or save the photo with its markers (on the iPhone, choose "Save Image" in the share sheet).
 
 Photos never leave the device. After the first visit, everything works without a connection.
 
@@ -45,6 +45,7 @@ npm run test:e2e  # full flow in Chromium, including offline
 | `js/worker.js`, `js/engine.js` | Runs the engine off the main thread |
 | `js/tally.js` | Sensitivity, corrections and undo |
 | `js/photo-view.js` | Canvas with pinch zoom, marking and markers |
+| `js/marked-photo.js` | Exports the photo with markers and total |
 | `js/history.js` | Saved counts (IndexedDB) |
 | `sw.js` | Offline cache |
 | `diagnostics.html` | Accuracy report for a set of hand-counted photos |
@@ -56,9 +57,9 @@ npm run test:e2e  # full flow in Chromium, including offline
 1. Shrink the photo to 1600 px and convert it to Lab colour.
 2. Learn the background colour around the example and follow it across the photo, so uneven light is tolerated.
 3. Separate the foreground with a threshold learned from the example.
-   Shadows (darker, same tint) are played down unless the object itself looks like one.
+   Shadows and reflections (same tint, darker or washed out) are played down unless the object itself looks like one. Objects of two colours keep their fainter part.
 4. Split blobs of touching objects. The blob's area divided by the example's area says how many to expect. Distance transform peaks, spaced by the example's thickness, are used when they agree with that number; otherwise copies of the example's silhouette are fitted to the blob, which handles long objects.
-5. Score each candidate by area, outline and colour difference from the examples. Colour counts less for shiny objects and for those with the right size and outline. The slider only changes the accepted score, so it is instant.
+5. Score each candidate by size, outline and colour, none of which depends on rotation. All three must agree. Colour compares both the average and the mix, so a red and yellow match is not confused with a yellow stain. When the example touches a neighbour, loose objects that would fill the same rectangle at some angle are measured instead. The slider only changes the accepted score, so it is instant.
 
 ### Measuring accuracy
 

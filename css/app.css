@@ -120,6 +120,8 @@ button:disabled { opacity: 0.4; cursor: default; }
 #warning { margin: 0; padding: 10px 12px; border-radius: 10px; background: #4a3410; color: #ffe2ad; font-size: 15px; }
 .controls { display: flex; gap: 8px; }
 .controls > * { flex: 1; }
+#saved-controls #export-saved { flex: 2; }
+#export { width: 100%; }
 #sensitivity-row { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 15px; }
 #sensitivity-row span { color: var(--muted); font-size: 13px; }
 #sensitivity { flex: 1; min-width: 0; height: 32px; accent-color: var(--accent); }

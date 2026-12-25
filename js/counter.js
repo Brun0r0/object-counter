@@ -210,34 +210,52 @@
     return full;
   }
 
-  /** True for a darker version of the background colour, as cast shadows are. */
-  function isShadow(p, q, c) {
-    const drop = p[c] / Math.max(1, q[c]);
-    if (drop >= 1 || drop < 0.5) return false;
-    const da = p[c + 1] - 128 - (q[c + 1] - 128) * drop;
-    const db = p[c + 2] - 128 - (q[c + 2] - 128) * drop;
+  /**
+   * True when the pixel is the background under other light: darker with the same
+   * tint (a cast shadow), or washed out towards white (a reflection).
+   */
+  function isLightChange(p, q, c) {
+    let tint;
+    if (p[c] < q[c]) {
+      tint = p[c] / Math.max(1, q[c]);
+      if (tint < 0.5) return false;
+    } else tint = (255 - p[c]) / Math.max(1, 255 - q[c]);
+    const da = p[c + 1] - 128 - (q[c + 1] - 128) * tint;
+    const db = p[c + 2] - 128 - (q[c + 2] - 128) * tint;
     return Math.hypot(da, db) < 5;
   }
 
-  /** Per-pixel colour distance from `q` to `p`, optionally playing down shadows. */
-  function measureDistance(p, q, dist, softenShadows) {
+  /** Per-pixel colour distance from `q` to `p`, optionally playing down shadows and reflections. */
+  function measureDistance(p, q, dist, softenLight) {
     for (let i = 0, c = 0; i < dist.length; i++, c += 3) {
       const dL = (p[c] - q[c]) * L_SCALE;
       const da = p[c + 1] - q[c + 1];
       const db = p[c + 2] - q[c + 2];
       const distance = DIST_GAIN * Math.sqrt(dL * dL + da * da + db * db);
-      dist[i] = Math.min(255, softenShadows && isShadow(p, q, c) ? 0.3 * distance : distance);
+      dist[i] = Math.min(255, softenLight && isLightChange(p, q, c) ? 0.3 * distance : distance);
     }
   }
 
-  /** Whether the example itself could pass for a shadow (e.g. grey on white). */
-  function looksLikeShadow(lab, background, dist, examples) {
+  /** Whether the example itself could pass for a change of light (grey or white). */
+  function looksLikeLight(lab, background, dist, examples) {
     const inside = [];
     forEachSample(examples, lab.cols, lab.rows, true, (i) => inside.push(i));
-    const strong = 0.5 * percentile(inside.map((i) => dist[i]), 0.85);
-    const object = inside.filter((i) => dist[i] > strong);
-    const shadows = object.filter((i) => isShadow(lab.data, background.data, i * 3)).length;
-    return shadows > 0.3 * object.length;
+    const least = objectValues(inside.map((i) => dist[i])).reduce((a, b) => Math.min(a, b));
+    const object = inside.filter((i) => dist[i] >= least);
+    const similar = object.filter((i) => isLightChange(lab.data, background.data, i * 3)).length;
+    return similar > 0.55 * object.length;
+  }
+
+  /**
+   * The contrasts inside a rectangle that belong to the object. A thin object set
+   * diagonally covers little of its rectangle, so no fixed share can be assumed.
+   */
+  function objectValues(values) {
+    const hist = new Float64Array(256);
+    for (const v of values) hist[Math.min(255, Math.round(v))]++;
+    const limit = Math.max(1, 0.6 * otsu(hist));
+    const object = values.filter((v) => v > limit);
+    return object.length ? object : values;
   }
 
   /** Otsu threshold over a 256-bin histogram. */
@@ -263,6 +281,34 @@
         best = variance;
         threshold = i;
       }
+    }
+    return threshold;
+  }
+
+  /**
+   * Otsu separates the strongest contrast, which on a two-coloured object may be
+   * just one part (a match head, not its stick). While a lower threshold adds
+   * pixels that are clearly concentrated inside the examples, it is preferred.
+   */
+  function foregroundThreshold(cv, dist, hist, floor, examples, width, height) {
+    let threshold = otsu(hist);
+    for (let pass = 0; pass < 2; pass++) {
+      const lower = otsu(hist.map((n, d) => (d < threshold ? n : 0)));
+      if (0.85 * lower < 1.15 * floor) break;
+      const share = (inside, keep) => {
+        let hits = 0;
+        let total = 0;
+        forEachSample(examples, width, height, inside, (i) => {
+          total++;
+          if (keep(dist[i])) hits++;
+        });
+        return hits / Math.max(1, total);
+      };
+      const added = (d) => d > lower && d <= threshold;
+      const gain = share(true, added);
+      const spill = share(false, added);
+      if (gain < 0.3 * share(true, (d) => d > threshold) || gain < 2.5 * spill) break;
+      threshold = lower;
     }
     return threshold;
   }
@@ -320,6 +366,7 @@
     return withScope((own) => {
       const sums = [0, 0, 0];
       const squares = [0, 0, 0];
+      const pixels = []; // colour offsets, for the palette comparison
       let area = 0;
       let sx = 0;
       let sy = 0;
@@ -331,6 +378,7 @@
             sums[k] += lab.data[c + k];
             squares[k] += lab.data[c + k] ** 2;
           }
+          pixels.push(c);
           sx += x;
           sy += y;
           area++;
@@ -354,6 +402,8 @@
       const perimeter = cv.arcLength(outline, true);
       const outlineArea = cv.contourArea(outline);
       return {
+        lab,
+        pixels,
         x: box.x + sx / area + 0.5,
         y: box.y + sy / area + 0.5,
         area,
@@ -370,19 +420,83 @@
     });
   }
 
-  function colorTerm(object, ref) {
-    const [L, a, b] = object.color;
-    const [L2, a2, b2] = ref.color;
+  const softDistance = (L, a, b, L2, a2, b2) =>
     // Lightness counts less: it changes with shadows and reflections.
-    const distance = Math.hypot((L - L2) * L_SCALE * 0.6, a - a2, b - b2);
-    return distance / Math.max(12, 0.35 * ref.contrast, 1.2 * ref.colorSpread);
+    Math.hypot((L - L2) * L_SCALE * 0.6, a - a2, b - b2);
+
+  /** The example's main colours and how much of it each one covers. */
+  function buildPalette(lab, ref) {
+    const step = Math.max(1, Math.floor(ref.pixels.length / 1500));
+    const colors = [];
+    for (let i = 0; i < ref.pixels.length; i += step) {
+      const c = ref.pixels[i];
+      colors.push([lab.data[c], lab.data[c + 1], lab.data[c + 2]]);
+    }
+    const means = [ref.color];
+    // Far colours open a new entry only when several pixels share them.
+    while (means.length < 4) {
+      const far = colors.filter((c) => means.every((m) => softDistance(...c, ...m) > 16));
+      if (far.length < 0.08 * colors.length) break;
+      means.push([0, 1, 2].map((k) => percentile(far.map((c) => c[k]), 0.5)));
+      for (let pass = 0; pass < 4; pass++) {
+        const sums = means.map(() => [0, 0, 0, 0]);
+        for (const c of colors) {
+          const sum = sums[closest(means, c).index];
+          for (let k = 0; k < 3; k++) sum[k] += c[k];
+          sum[3]++;
+        }
+        sums.forEach((sum, k) => {
+          if (sum[3]) means[k] = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]];
+        });
+      }
+    }
+    ref.palette = means;
+    ref.paletteReach = Math.max(
+      16,
+      Math.min(32, 1.3 * percentile(colors.map((c) => closest(means, c).distance), 0.9))
+    );
+    ref.paletteShares = paletteShares(lab, ref, ref.pixels);
+  }
+
+  function closest(means, color) {
+    let index = 0;
+    let distance = Infinity;
+    means.forEach((m, k) => {
+      const d = softDistance(...color, ...m);
+      if (d < distance) [index, distance] = [k, d];
+    });
+    return { index, distance };
+  }
+
+  /** Share of the pixels on each palette colour; the last entry is "none of them". */
+  function paletteShares(lab, ref, pixels) {
+    const shares = new Array(ref.palette.length + 1).fill(0);
+    const step = Math.max(1, Math.floor(pixels.length / 600));
+    let n = 0;
+    for (let i = 0; i < pixels.length; i += step, n++) {
+      const c = pixels[i];
+      const { index, distance } = closest(ref.palette, [lab.data[c], lab.data[c + 1], lab.data[c + 2]]);
+      shares[distance <= ref.paletteReach ? index : ref.palette.length]++;
+    }
+    return shares.map((count) => count / Math.max(1, n));
+  }
+
+  /** Compares average colour and the mix of colours, neither of which depends on rotation. */
+  function colorTerm(object, ref) {
+    const average =
+      softDistance(...object.color, ...ref.color) /
+      Math.max(12, Math.min(20, Math.max(0.35 * ref.contrast, 1.2 * ref.colorSpread)));
+    if (!object.pixels.length) return average;
+    const shares = paletteShares(object.lab, ref, object.pixels);
+    const mix = shares.reduce((sum, share, k) => sum + Math.abs(share - ref.paletteShares[k]), 0) / 2;
+    return Math.max(average, mix / 0.5);
   }
 
   const colorScore = (object, refs) => Math.min(...refs.map((ref) => colorTerm(object, ref)));
 
   const isLong = (ref) => ref.aspect > 2.2;
 
-  const areaTerm = (object, ref) => Math.abs(Math.log2(object.area / ref.area)) / 1.1;
+  const areaTerm = (object, ref) => Math.abs(Math.log2(object.area / ref.area)) / 0.9;
 
   function shapeTerm(object, ref) {
     const reliability = ref.area < 80 ? 0.5 : 1; // tiny outlines are mostly noise
@@ -396,13 +510,17 @@
     );
   }
 
-  /** 0 = identical to an example; the UI accepts scores up to its tolerance. */
+  /**
+   * 0 = identical to an example; the UI accepts scores up to its tolerance. Size,
+   * outline and colour must all agree: one bad term is enough to reject, and so
+   * are three mediocre ones. None of them depends on rotation.
+   */
   function dissimilarity(object, refs) {
     return Math.min(
       ...refs.map((ref) => {
-        const form = Math.max(areaTerm(object, ref), shapeTerm(object, ref));
-        // The right size and outline make up for reflections on the surface.
-        return Math.max(form, colorTerm(object, ref) * (form < 0.4 ? 0.75 : 1));
+        const length = Math.abs(Math.log(object.long / ref.long)) / 0.45;
+        const terms = [Math.max(areaTerm(object, ref), length), shapeTerm(object, ref), colorTerm(object, ref)];
+        return Math.max(...terms, 0.75 * Math.hypot(...terms));
       })
     );
   }
@@ -475,7 +593,7 @@
     const mask = extractMask(cv, labels, id, box);
     try {
       if (touching) isolateExample(cv, mask, box);
-      return learnFromMask(cv, lab, mask, box, dist, touching);
+      return { ...learnFromMask(cv, lab, mask, box, dist, touching), rect };
     } finally {
       mask.delete();
     }
@@ -498,28 +616,50 @@
         }
       }
       ref.contrast = sum / ref.area / DIST_GAIN;
+      buildPalette(lab, ref);
       return ref;
     } finally {
       distance.delete();
     }
   }
 
+  /** Whether some rotation of the object would fill the rectangle the user drew. */
+  function fitsRectangle(object, rect) {
+    const short = object.long / object.aspect;
+    let best = Infinity;
+    for (let k = 0; k <= 30; k++) {
+      const angle = (k * Math.PI) / 60;
+      const width = object.long * Math.cos(angle) + short * Math.sin(angle);
+      const height = object.long * Math.sin(angle) + short * Math.cos(angle);
+      best = Math.min(best, Math.max(Math.abs(width - rect.width), Math.abs(height - rect.height)));
+    }
+    return best < Math.max(6, 0.15 * Math.max(rect.width, rect.height));
+  }
+
   /**
-   * An example cut out of a pile is only approximate. When the photo also has
-   * loose objects of about that size, the typical one is a better reference.
+   * An example cut out of a pile is only approximate, and may include parts of its
+   * neighbours. Loose objects with matching colours that would fill the rectangle
+   * at some angle are the same thing measured cleanly, so the typical one is used.
    */
-  function refineExample(cv, lab, labels, blobs, dist, ref) {
+  function refineExample(cv, lab, labels, blobs, dist, ref, rect) {
     const similar = [];
     for (const [id, box] of blobs) {
-      if (Math.abs(Math.log2(box.area / ref.area)) > 0.8) continue;
+      const reach = Math.hypot(rect.width, rect.height) * 1.2;
+      if (box.width > reach || box.height > reach) continue;
       const mask = extractMask(cv, labels, id, box);
       const blob = describe(cv, lab, mask, box);
-      if (Math.max(shapeTerm(blob, ref), colorTerm(blob, ref)) < 0.9) similar.push({ mask, box });
-      else mask.delete();
+      if (blob.area < 1.6 * ref.area && fitsRectangle(blob, rect) && colorTerm(blob, ref) < 1.5) {
+        similar.push({ mask, box, blob });
+      } else mask.delete();
     }
-    similar.sort((a, b) => a.box.area - b.box.area);
+    similar.sort((a, b) => a.blob.area - b.blob.area);
+    // The typical one must be backed by others of the same size.
     const typical = similar[Math.floor(similar.length / 2)];
-    const refined = similar.length >= 3 ? learnFromMask(cv, lab, typical.mask, typical.box, dist, true) : ref;
+    const backing = typical && similar.filter(({ blob }) => Math.abs(Math.log2(blob.area / typical.blob.area)) < 0.35);
+    const refined =
+      backing && backing.length >= Math.max(2, 0.5 * similar.length)
+        ? learnFromMask(cv, lab, typical.mask, typical.box, dist, false)
+        : ref;
     for (const { mask } of similar) mask.delete();
     return refined;
   }
@@ -739,16 +879,27 @@
     });
   }
 
-  function meanColor(lab, cells) {
+  /** Colour of a fitted copy, in the form `colorTerm` expects. */
+  function colorOf(lab, cells) {
     const sum = [0, 0, 0];
+    const pixels = [];
     let n = 0;
     for (const [x, y] of cells) {
       if (x < 0 || y < 0 || x >= lab.cols || y >= lab.rows) continue;
       const i = (y * lab.cols + x) * 3;
       for (let k = 0; k < 3; k++) sum[k] += lab.data[i + k];
+      pixels.push(i);
       n++;
     }
-    return sum.map((v) => v / Math.max(1, n));
+    return { lab, pixels, color: sum.map((v) => v / Math.max(1, n)) };
+  }
+
+  function blobRadius(cv, mask) {
+    return withScope((own) => {
+      const distance = own(new cv.Mat());
+      cv.distanceTransform(mask, distance, cv.DIST_L2, 5);
+      return cv.minMaxLoc(distance).maxVal;
+    });
   }
 
   /**
@@ -768,6 +919,8 @@
         return pieces.map((p) => ({ x: p.x, y: p.y, score: colorScore(p, refs), estimated: false, crowded: isLong(ref) }));
       }
     }
+    // Far thicker than a layer of examples can be: a stain or another object.
+    if (blobRadius(cv, mask) > (isLong(ref) ? 6 : 3) * ref.innerRadius) return [];
     const fitted = fitSilhouettes(mask, box, ref, expected);
     if (!fitted.length) {
       const score = colorScore(describe(cv, lab, mask, box), refs);
@@ -776,7 +929,8 @@
     return fitted.map((p) => ({
       x: p.x,
       y: p.y,
-      score: colorScore({ color: meanColor(lab, p.cells) }, refs),
+      // A copy that barely fits the blob is not an object either.
+      score: Math.max(colorScore(colorOf(lab, p.cells), refs), (1 - p.fit) / 0.7),
       estimated: p.fit < 0.7,
       crowded: true,
     }));
@@ -854,7 +1008,7 @@
           contrasts.push(colorDistance(lab.data[c], lab.data[c + 1], lab.data[c + 2], ...seeds[k]));
         });
       });
-      const tolerance = Math.max(4, Math.min(22, 0.4 * percentile(contrasts, 0.85)));
+      const tolerance = Math.max(4, Math.min(22, 0.5 * percentile(objectValues(contrasts), 0.5)));
       const objectSize = Math.max(...examples.map((r) => Math.max(r.width, r.height)));
       const background = estimateBackground(cv, own, lab, examples, seeds, tolerance, objectSize);
 
@@ -862,7 +1016,7 @@
       const distMat = own(new cv.Mat(height, width, cv.CV_8UC1));
       const dist = distMat.data;
       measureDistance(lab.data, background.data, dist, false);
-      if (!looksLikeShadow(lab, background, dist, examples)) {
+      if (!looksLikeLight(lab, background, dist, examples)) {
         measureDistance(lab.data, background.data, dist, true);
       }
       const hist = new Float64Array(256);
@@ -875,7 +1029,8 @@
       });
       const noiseMedian = percentile(ringDist, 0.5);
       const noiseSpread = percentile(ringDist.map((d) => Math.abs(d - noiseMedian)), 0.5);
-      const threshold = Math.max(8, noiseMedian + 4 * noiseSpread, 0.85 * otsu(hist));
+      const floor = Math.max(8, noiseMedian + 4 * noiseSpread);
+      const threshold = Math.max(floor, 0.85 * foregroundThreshold(cv, dist, hist, floor, examples, width, height));
       const mask = own(new cv.Mat());
       cv.threshold(distMat, mask, threshold, 255, cv.THRESH_BINARY);
 
@@ -904,8 +1059,8 @@
       }
       blobs.sort((a, b) => b[1].area - a[1].area);
       blobs.length = Math.min(blobs.length, MAX_COMPONENTS);
+      refs = refs.map((ref) => (ref.touching ? refineExample(cv, lab, labels, blobs, dist, ref, ref.rect) : ref));
       const exampleTouching = refs.some((ref) => ref.touching);
-      refs = refs.map((ref) => (ref.touching ? refineExample(cv, lab, labels, blobs, dist, ref) : ref));
       const maxArea = Math.max(...refs.map((r) => r.area));
       const meanArea = refs.reduce((sum, r) => sum + r.area, 0) / refs.length;
 
@@ -919,7 +1074,7 @@
           const ref = refs.reduce((a, b) => (colorTerm(blob, b) < colorTerm(blob, a) ? b : a));
           const expected = blob.area / meanArea;
           const sameShape = shapeTerm(blob, ref) < 0.3 && ref.area >= 80;
-          const single = blob.area <= 1.5 * maxArea || (expected < 4 && sameShape) || colorTerm(blob, ref) > 3;
+          const single = blob.area <= 1.5 * maxArea || (expected < 4 && sameShape) || colorTerm(blob, ref) > 1.6;
           const found = single
             ? [{ x: blob.x, y: blob.y, score: dissimilarity(blob, refs), estimated: false }]
             : splitCluster(cv, lab, local, box, ref, refs, expected);

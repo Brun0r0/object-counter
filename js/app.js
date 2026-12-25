@@ -1,5 +1,6 @@
 import { analyze, warmUp } from './engine.js';
 import { deleteCount, listCounts, saveCount } from './history.js';
+import { exportMarkedPhoto } from './marked-photo.js';
 import { PhotoView } from './photo-view.js';
 import { loadPhoto, pixelsOf, toJpeg } from './photo.js';
 import { DEFAULT_SENSITIVITY, Tally } from './tally.js';
@@ -200,6 +201,7 @@ async function save() {
     corrections: tally.corrections,
     markers: tally.markers.map(({ x, y, kind }) => ({ x, y, kind })),
     radius: tally.radius,
+    examples,
   };
   try {
     entry.photo = await toJpeg(photo);
@@ -213,6 +215,20 @@ async function save() {
   }
   goHome();
   toast('Contagem salva.');
+}
+
+async function exportPhoto(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const source = saved || { markers: tally.markers, examples, radius: tally.radius, total: tally.total };
+    await exportMarkedPhoto({ ...source, examples: source.examples || [], photo });
+  } catch (error) {
+    console.error(error);
+    toast('Não foi possível gerar a imagem.');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ---------- history ----------
@@ -329,6 +345,8 @@ $('save-name').addEventListener('keydown', (e) => {
   e.preventDefault();
   $('save-dialog').close('save');
 });
+$('export').addEventListener('click', exportPhoto);
+$('export-saved').addEventListener('click', exportPhoto);
 $('delete').addEventListener('click', async () => {
   if (!confirm('Excluir esta contagem?')) return;
   await deleteCount(saved.id);

@@ -127,6 +127,11 @@ try {
   assert.equal(await total(), 60);
   await shot('zoomed');
 
+  const [picture] = await Promise.all([page.waitForEvent('download'), page.click('#export')]);
+  assert.match(picture.suggestedFilename(), /^contagem-.*\.jpg$/);
+  if (process.env.SCREENSHOTS) await picture.saveAs(join(process.env.SCREENSHOTS, 'export.jpg'));
+  assert.ok((await readFile(await picture.path())).length > 50000);
+
   await page.click('#save');
   await page.fill('#save-name', 'Parafusos M6');
   await shot('save');
@@ -149,6 +154,8 @@ try {
   await page.click('#history button');
   await page.waitForSelector('#saved-controls:visible');
   assert.equal(await total(), 60);
+  await shot('saved');
+  await Promise.all([page.waitForEvent('download'), page.click('#export-saved')]);
   await page.click('#delete');
   await page.waitForSelector('#history-empty:visible');
 

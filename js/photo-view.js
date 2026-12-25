@@ -6,6 +6,42 @@
 const TAP_SLOP = 8; // CSS pixels a finger may wander and still count as a tap
 const MAX_ZOOM = 12;
 
+/** `scale` turns image pixels into canvas units; `left` and `top` shift them. */
+export function paintRects(c, rects, { left, top, scale, line = 2.5 }) {
+  for (const rect of rects) {
+    const box = [left + rect.x * scale, top + rect.y * scale, rect.width * scale, rect.height * scale];
+    c.lineWidth = 2 * line;
+    c.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    c.strokeRect(...box);
+    c.lineWidth = line;
+    c.strokeStyle = '#ffd23f';
+    c.strokeRect(...box);
+  }
+}
+
+export function paintMarkers(c, markers, { left, top, scale, radius }) {
+  const colors = { found: '#1fd17c', estimated: '#ffa726', manual: '#4db5ff' };
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  markers.forEach((marker, i) => {
+    const x = left + marker.x * scale;
+    const y = top + marker.y * scale;
+    c.beginPath();
+    c.arc(x, y, radius, 0, 2 * Math.PI);
+    c.fillStyle = colors[marker.kind];
+    c.fill();
+    c.lineWidth = 1.5;
+    c.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+    c.stroke();
+    if (radius >= 8) {
+      const label = String(i + 1);
+      c.font = `700 ${Math.round(radius * (label.length > 2 ? 0.95 : 1.15))}px -apple-system, system-ui, sans-serif`;
+      c.fillStyle = '#06130c';
+      c.fillText(label, x, y + 0.5);
+    }
+  });
+}
+
 export class PhotoView {
   constructor(canvas, { onTap, onRect }) {
     this.canvas = canvas;
@@ -196,41 +232,10 @@ export class PhotoView {
     const top = this.canvas.clientHeight / 2 - this.center.y * scale;
     c.drawImage(this.photo, left, top, this.photo.width * scale, this.photo.height * scale);
 
-    for (const rect of [...this.rects, this.draft].filter(Boolean)) {
-      const box = [left + rect.x * scale, top + rect.y * scale, rect.width * scale, rect.height * scale];
-      c.lineWidth = 5;
-      c.strokeStyle = 'rgba(0, 0, 0, 0.55)';
-      c.strokeRect(...box);
-      c.lineWidth = 2.5;
-      c.strokeStyle = '#ffd23f';
-      c.strokeRect(...box);
-    }
-    this.#drawMarkers(left, top, scale);
-  }
-
-  #drawMarkers(left, top, scale) {
-    const c = this.context;
+    const place = { left, top, scale };
+    paintRects(c, [...this.rects, this.draft].filter(Boolean), place);
     // Small on purpose: the object must stay visible under its marker.
     const radius = Math.max(4, Math.min(11, this.markerRadius * scale * 0.5));
-    const colors = { found: '#1fd17c', estimated: '#ffa726', manual: '#4db5ff' };
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    this.markers.forEach((marker, i) => {
-      const x = left + marker.x * scale;
-      const y = top + marker.y * scale;
-      c.beginPath();
-      c.arc(x, y, radius, 0, 2 * Math.PI);
-      c.fillStyle = colors[marker.kind];
-      c.fill();
-      c.lineWidth = 1.5;
-      c.strokeStyle = 'rgba(0, 0, 0, 0.75)';
-      c.stroke();
-      if (radius >= 8) {
-        const label = String(i + 1);
-        c.font = `700 ${Math.round(radius * (label.length > 2 ? 0.95 : 1.15))}px -apple-system, system-ui, sans-serif`;
-        c.fillStyle = '#06130c';
-        c.fillText(label, x, y + 0.5);
-      }
-    });
+    paintMarkers(c, this.markers, { ...place, radius });
   }
 }

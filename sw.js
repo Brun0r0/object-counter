@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '2';
+const APP_VERSION = '3';
 const ENGINE_VERSION = '4.12.0';
 const PREFIX = 'object-counter-';
 const APP_CACHE = `${PREFIX}app-${APP_VERSION}`;
@@ -27,6 +27,7 @@ const APP_FILES = [
   'js/engine.js',
   'js/evaluation.js',
   'js/history.js',
+  'js/marked-photo.js',
   'js/opencv-loader.js',
   'js/photo-view.js',
   'js/photo.js',
