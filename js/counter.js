@@ -72,11 +72,82 @@
     Math.hypot((L - L2) * L_SCALE, a - a2, b - b2);
 
   /**
+   * Picks the background colour near an example. Neighbouring objects may fill
+   * most of that area, so colours are clustered and the winner is the one that is
+   * common around the example and in the whole photo, but not at its centre.
+   */
+  function findBackgroundColor(lab, example, examples) {
+    const { cols: width, rows: height, data } = lab;
+    const ring = [];
+    const center = [];
+    const inExample = (i) => examples.some((r) => contains(r, i % width, Math.floor(i / width)));
+    forEachSample([example], width, height, false, (i) => {
+      if (!inExample(i)) ring.push(i);
+    });
+    if (!ring.length) return null;
+    const { x: left, y: top, width: w, height: h } = example;
+    for (let y = top; y < top + h; y++) {
+      for (let x = left; x < left + w; x++) {
+        if (Math.hypot((x - left) / w - 0.5, (y - top) / h - 0.5) < 0.22) center.push(y * width + x);
+      }
+    }
+    const thin = (list, n) => list.filter((_, i) => i % Math.ceil(list.length / n) === 0);
+    const groups = [thin(ring, 2000), thin(center, 2000), []];
+    const stride = Math.max(1, Math.floor((width * height) / 4000));
+    for (let i = 0; i < width * height; i += stride) groups[2].push(i);
+
+    const at = (i) => [data[i * 3], data[i * 3 + 1], data[i * 3 + 2]];
+    const local = [...groups[0], ...groups[1]].map(at);
+    const means = [local[0]]; // k-means, seeded with mutually distant colours
+    while (means.length < 4) {
+      let far = null;
+      let max = -1;
+      for (const c of local) {
+        const d = Math.min(...means.map((m) => colorDistance(...c, ...m)));
+        if (d > max) [far, max] = [c, d];
+      }
+      if (max < 6) break;
+      means.push(far);
+    }
+    const nearest = (c) => {
+      let best = 0;
+      for (let k = 1; k < means.length; k++) {
+        if (colorDistance(...c, ...means[k]) < colorDistance(...c, ...means[best])) best = k;
+      }
+      return best;
+    };
+    for (let pass = 0; pass < 8; pass++) {
+      const sums = means.map(() => [0, 0, 0, 0]);
+      for (const c of local) {
+        const sum = sums[nearest(c)];
+        for (let k = 0; k < 3; k++) sum[k] += c[k];
+        sum[3]++;
+      }
+      sums.forEach((sum, k) => {
+        if (sum[3]) means[k] = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]];
+      });
+    }
+    const shares = groups.map((group) => {
+      const share = means.map(() => 0);
+      for (const i of group) {
+        const c = at(i);
+        const k = nearest(c);
+        if (colorDistance(...c, ...means[k]) < 25) share[k] += 1 / group.length;
+      }
+      return share;
+    });
+    let best = 0;
+    const score = (k) => (shares[0][k] + shares[2][k]) / (shares[1][k] + 0.15);
+    for (let k = 1; k < means.length; k++) if (score(k) > score(best)) best = k;
+    return means[best];
+  }
+
+  /**
    * Smooth background colour for every pixel. Starts from the colour around the
    * examples and spreads outwards through pixels that match the colour known
    * nearby, so uneven lighting is followed while objects are left out.
    */
-  function estimateBackground(cv, own, lab, examples, seed, tolerance, objectSize) {
+  function estimateBackground(cv, own, lab, examples, seeds, tolerance, objectSize) {
     const { cols: width, rows: height } = lab;
     const factor = Math.min(1, 240 / Math.max(width, height));
     const w = Math.max(1, Math.round(width * factor));
@@ -86,7 +157,12 @@
     const px = small.data;
 
     const field = new Float32Array(w * h * 3);
-    for (let i = 0; i < w * h; i++) field.set(seed, i * 3);
+    for (let i = 0; i < w * h; i++) {
+      const away = examples.map((r) =>
+        Math.hypot((i % w) / factor - r.x - r.width / 2, Math.floor(i / w) / factor - r.y - r.height / 2)
+      );
+      field.set(seeds[away.indexOf(Math.min(...away))], i * 3);
+    }
     // How much background was seen near each pixel; zero = not reached yet.
     const known = new Float32Array(w * h);
     const reach = examples.map((r) => ({
@@ -134,6 +210,36 @@
     return full;
   }
 
+  /** True for a darker version of the background colour, as cast shadows are. */
+  function isShadow(p, q, c) {
+    const drop = p[c] / Math.max(1, q[c]);
+    if (drop >= 1 || drop < 0.5) return false;
+    const da = p[c + 1] - 128 - (q[c + 1] - 128) * drop;
+    const db = p[c + 2] - 128 - (q[c + 2] - 128) * drop;
+    return Math.hypot(da, db) < 5;
+  }
+
+  /** Per-pixel colour distance from `q` to `p`, optionally playing down shadows. */
+  function measureDistance(p, q, dist, softenShadows) {
+    for (let i = 0, c = 0; i < dist.length; i++, c += 3) {
+      const dL = (p[c] - q[c]) * L_SCALE;
+      const da = p[c + 1] - q[c + 1];
+      const db = p[c + 2] - q[c + 2];
+      const distance = DIST_GAIN * Math.sqrt(dL * dL + da * da + db * db);
+      dist[i] = Math.min(255, softenShadows && isShadow(p, q, c) ? 0.3 * distance : distance);
+    }
+  }
+
+  /** Whether the example itself could pass for a shadow (e.g. grey on white). */
+  function looksLikeShadow(lab, background, dist, examples) {
+    const inside = [];
+    forEachSample(examples, lab.cols, lab.rows, true, (i) => inside.push(i));
+    const strong = 0.5 * percentile(inside.map((i) => dist[i]), 0.85);
+    const object = inside.filter((i) => dist[i] > strong);
+    const shadows = object.filter((i) => isShadow(lab.data, background.data, i * 3)).length;
+    return shadows > 0.3 * object.length;
+  }
+
   /** Otsu threshold over a 256-bin histogram. */
   function otsu(hist) {
     let total = 0;
@@ -161,18 +267,32 @@
     return threshold;
   }
 
-  /** Fills holes too small to be background showing between objects. */
-  function fillSmallHoles(cv, own, mask, maxArea) {
+  /**
+   * Fills specks and the holes that belong to the object (washers, nuts), judged
+   * by the hole at the centre of an example. Gaps between objects stay open.
+   */
+  function fillObjectHoles(cv, own, mask, examples) {
     const contours = own(new cv.MatVector());
     const hierarchy = own(new cv.Mat());
     cv.findContours(mask, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
+    let limit = 0.02 * Math.min(...examples.map((r) => r.width * r.height));
+    const holes = [];
     for (let i = 0; i < contours.size(); i++) {
       if (hierarchy.data32S[i * 4 + 3] < 0) continue;
       const contour = contours.get(i);
-      if (cv.contourArea(contour) <= maxArea) {
-        cv.drawContours(mask, contours, i, new cv.Scalar(255), cv.FILLED);
-      }
+      const area = cv.contourArea(contour);
+      const box = cv.boundingRect(contour);
       contour.delete();
+      holes.push([i, area]);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      for (const r of examples) {
+        const offset = Math.hypot((x - r.x) / r.width - 0.5, (y - r.y) / r.height - 0.5);
+        if (offset < 0.15 && area < 0.6 * r.width * r.height) limit = Math.max(limit, 1.6 * area);
+      }
+    }
+    for (const [i, area] of holes) {
+      if (area <= limit) cv.drawContours(mask, contours, i, new cv.Scalar(255), cv.FILLED);
     }
   }
 
@@ -199,6 +319,7 @@
   function describe(cv, lab, mask, box) {
     return withScope((own) => {
       const sums = [0, 0, 0];
+      const squares = [0, 0, 0];
       let area = 0;
       let sx = 0;
       let sy = 0;
@@ -206,7 +327,10 @@
         for (let x = 0; x < box.width; x++) {
           if (!mask.data[(y + 1) * mask.cols + x + 1]) continue;
           const c = ((box.y + y) * lab.cols + box.x + x) * 3;
-          for (let k = 0; k < 3; k++) sums[k] += lab.data[c + k];
+          for (let k = 0; k < 3; k++) {
+            sums[k] += lab.data[c + k];
+            squares[k] += lab.data[c + k] ** 2;
+          }
           sx += x;
           sy += y;
           area++;
@@ -238,6 +362,10 @@
         solidity: outlineArea / Math.max(1, cv.contourArea(hull)),
         circularity: perimeter ? Math.min(1, (4 * Math.PI * outlineArea) / (perimeter * perimeter)) : 1,
         color: sums.map((s) => s / area),
+        // Shiny wrappers vary a lot inside one object, so colour says less.
+        colorSpread: Math.hypot(
+          ...sums.map((s, k) => Math.sqrt(Math.max(0, squares[k] / area - (s / area) ** 2)) * (k ? 1 : 0.6 * L_SCALE))
+        ),
       };
     });
   }
@@ -247,8 +375,12 @@
     const [L2, a2, b2] = ref.color;
     // Lightness counts less: it changes with shadows and reflections.
     const distance = Math.hypot((L - L2) * L_SCALE * 0.6, a - a2, b - b2);
-    return distance / Math.max(12, 0.35 * ref.contrast);
+    return distance / Math.max(12, 0.35 * ref.contrast, 1.2 * ref.colorSpread);
   }
+
+  const colorScore = (object, refs) => Math.min(...refs.map((ref) => colorTerm(object, ref)));
+
+  const isLong = (ref) => ref.aspect > 2.2;
 
   const areaTerm = (object, ref) => Math.abs(Math.log2(object.area / ref.area)) / 1.1;
 
@@ -265,16 +397,62 @@
   }
 
   /** 0 = identical to an example; the UI accepts scores up to its tolerance. */
-  function dissimilarity(object, refs, useShape) {
+  function dissimilarity(object, refs) {
     return Math.min(
-      ...refs.map((ref) =>
-        Math.max(areaTerm(object, ref), colorTerm(object, ref), useShape ? shapeTerm(object, ref) : 0)
-      )
+      ...refs.map((ref) => {
+        const form = Math.max(areaTerm(object, ref), shapeTerm(object, ref));
+        // The right size and outline make up for reflections on the surface.
+        return Math.max(form, colorTerm(object, ref) * (form < 0.4 ? 0.75 : 1));
+      })
     );
   }
 
+  /**
+   * Isolates the marked object inside its rectangle when it touches neighbours.
+   * The mask is cut at increasing thickness; the smallest part that still spans
+   * the rectangle in both directions is the object.
+   */
+  function isolateExample(cv, mask, box) {
+    return withScope((own) => {
+      const distance = own(new cv.Mat());
+      cv.distanceTransform(mask, distance, cv.DIST_L2, 5);
+      const { cols } = mask;
+      // The object's own core is near the centre; neighbours come in from the sides.
+      let peak = 0;
+      for (let i = 0; i < distance.data32F.length; i++) peak = Math.max(peak, distance.data32F[i]);
+      let best = null;
+      for (let level = 0; level < 0.95; level += 0.07) {
+        const cores = own(new cv.Mat());
+        cv.threshold(distance, cores, Math.max(0.5, level * peak), 255, cv.THRESH_BINARY);
+        cores.convertTo(cores, cv.CV_8U);
+        const labels = own(new cv.Mat());
+        const count = cv.connectedComponents(cores, labels, 4, cv.CV_32S) - 1;
+        growCores(labels.data32S, mask.data, cols);
+        const parts = Array.from({ length: count + 1 }, () => ({ area: 0, x0: cols, y0: mask.rows, x1: 0, y1: 0 }));
+        labels.data32S.forEach((id, i) => {
+          if (!id) return;
+          const part = parts[id];
+          const x = i % cols;
+          const y = (i - x) / cols;
+          part.area++;
+          part.x0 = Math.min(part.x0, x);
+          part.x1 = Math.max(part.x1, x);
+          part.y0 = Math.min(part.y0, y);
+          part.y1 = Math.max(part.y1, y);
+        });
+        parts.forEach((part, id) => {
+          if (!part.area) return;
+          const span = Math.min((part.x1 - part.x0 + 1) / box.width, (part.y1 - part.y0 + 1) / box.height);
+          if (span >= 0.8 && (!best || part.area < 0.97 * best.area)) best = { area: part.area, id, labels };
+        });
+      }
+      if (!best) return;
+      for (let i = 0; i < mask.data.length; i++) if (best.labels.data32S[i] !== best.id) mask.data[i] = 0;
+    });
+  }
+
   /** Learns what the example looks like from the foreground inside its rectangle. */
-  function learnExample(cv, lab, mask, labels, stats, dist, rect) {
+  function learnExample(cv, lab, labels, stats, dist, rect) {
     const counts = new Map();
     for (let y = rect.y; y < rect.y + rect.height; y++) {
       for (let x = rect.x; x < rect.x + rect.width; x++) {
@@ -288,27 +466,62 @@
     if (inside < Math.max(9, 0.03 * rect.width * rect.height)) return null;
 
     // Use the whole blob when the rectangle merely clipped it; otherwise the
-    // example touches a neighbour and only the marked part is trusted.
+    // example touches a neighbour and must be isolated first.
     const whole = readBox(stats, id);
-    const box = whole.area <= 1.6 * inside ? whole : rect;
-    const own = extractMask(cv, labels, id, box);
+    const touching =
+      whole.area > 1.25 * inside &&
+      (whole.width > 1.35 * rect.width || whole.height > 1.35 * rect.height || whole.area > 1.8 * inside);
+    const box = touching ? rect : whole;
+    const mask = extractMask(cv, labels, id, box);
+    try {
+      if (touching) isolateExample(cv, mask, box);
+      return learnFromMask(cv, lab, mask, box, dist, touching);
+    } finally {
+      mask.delete();
+    }
+  }
+
+  function learnFromMask(cv, lab, mask, box, dist, touching) {
     const distance = new cv.Mat();
     try {
-      const ref = describe(cv, lab, own, box);
-      cv.distanceTransform(own, distance, cv.DIST_L2, 5);
+      const ref = describe(cv, lab, mask, box);
+      cv.distanceTransform(mask, distance, cv.DIST_L2, 5);
       ref.innerRadius = cv.minMaxLoc(distance).maxVal;
+      ref.touching = touching;
+      ref.points = []; // silhouette relative to the centroid
       let sum = 0;
       for (let y = 0; y < box.height; y++) {
         for (let x = 0; x < box.width; x++) {
-          if (own.data[(y + 1) * own.cols + x + 1]) sum += dist[(box.y + y) * lab.cols + box.x + x];
+          if (!mask.data[(y + 1) * mask.cols + x + 1]) continue;
+          sum += dist[(box.y + y) * lab.cols + box.x + x];
+          ref.points.push([box.x + x + 0.5 - ref.x, box.y + y + 0.5 - ref.y]);
         }
       }
       ref.contrast = sum / ref.area / DIST_GAIN;
       return ref;
     } finally {
-      own.delete();
       distance.delete();
     }
+  }
+
+  /**
+   * An example cut out of a pile is only approximate. When the photo also has
+   * loose objects of about that size, the typical one is a better reference.
+   */
+  function refineExample(cv, lab, labels, blobs, dist, ref) {
+    const similar = [];
+    for (const [id, box] of blobs) {
+      if (Math.abs(Math.log2(box.area / ref.area)) > 0.8) continue;
+      const mask = extractMask(cv, labels, id, box);
+      const blob = describe(cv, lab, mask, box);
+      if (Math.max(shapeTerm(blob, ref), colorTerm(blob, ref)) < 0.9) similar.push({ mask, box });
+      else mask.delete();
+    }
+    similar.sort((a, b) => a.box.area - b.box.area);
+    const typical = similar[Math.floor(similar.length / 2)];
+    const refined = similar.length >= 3 ? learnFromMask(cv, lab, typical.mask, typical.box, dist, true) : ref;
+    for (const { mask } of similar) mask.delete();
+    return refined;
   }
 
   /** Gives each blob pixel the label of the core that reaches it first. */
@@ -335,36 +548,238 @@
   }
 
   /**
-   * Splits a blob of touching objects: the centres of a distance transform are
-   * the objects' cores, which then grow back to share the whole blob.
+   * Splits a blob at the peaks of its distance transform. Peaks must be as thick
+   * as the example's core and at least a core apart, so ridges and narrow parts
+   * (handles, wrapper ends) do not add objects.
    */
-  function splitCluster(cv, lab, mask, box, ref, expected) {
+  function splitAtPeaks(cv, lab, mask, box, ref) {
     return withScope((own) => {
       const distance = own(new cv.Mat());
       cv.distanceTransform(mask, distance, cv.DIST_L2, 5);
-      let best = null;
-      for (const level of [0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) {
-        const cores = own(new cv.Mat());
-        cv.threshold(distance, cores, level * ref.innerRadius, 255, cv.THRESH_BINARY);
-        cores.convertTo(cores, cv.CV_8U);
-        const markers = own(new cv.Mat());
-        const count = cv.connectedComponents(cores, markers, 8, cv.CV_32S) - 1;
-        const error = Math.abs(count - expected);
-        if (count > 0 && (!best || error < best.error)) best = { markers, count, error };
+      const depth = distance.data32F;
+      const { cols } = mask;
+      const peaks = [];
+      for (let i = cols; i < depth.length - cols; i++) {
+        const d = depth[i];
+        if (d < 0.75 * ref.innerRadius) continue;
+        if (d >= depth[i - 1] && d >= depth[i + 1] && d >= depth[i - cols] && d >= depth[i + cols]) peaks.push(i);
       }
-      if (!best || best.count < 2 || best.error > Math.max(0.6, 0.25 * expected)) return null;
-
-      const { markers, count } = best;
-      growCores(markers.data32S, mask.data, mask.cols);
-
+      peaks.sort((a, b) => depth[b] - depth[a] || a - b);
+      const spacing = 1.4 * ref.innerRadius;
+      const kept = [];
+      for (const i of peaks) {
+        const x = i % cols;
+        const y = (i - x) / cols;
+        if (kept.every((k) => Math.hypot(k.x - x, k.y - y) >= spacing)) kept.push({ x, y, i });
+      }
+      if (kept.length > MAX_CLUSTER) return [];
+      const labels = own(cv.Mat.zeros(mask.rows, cols, cv.CV_32S));
+      kept.forEach((peak, k) => (labels.data32S[peak.i] = k + 1));
+      growCores(labels.data32S, mask.data, cols);
       const pieces = [];
-      for (let id = 1; id <= count; id++) {
-        const local = own(extractMask(cv, markers, id, { x: 1, y: 1, width: box.width, height: box.height }));
-        const piece = describe(cv, lab, local, box);
+      const inner = { x: 1, y: 1, width: box.width, height: box.height };
+      kept.forEach((_, k) => {
+        const piece = describe(cv, lab, own(extractMask(cv, labels, k + 1, inner)), box);
         if (piece) pieces.push(piece);
-      }
+      });
       return pieces;
     });
+  }
+
+  /** The example's silhouette at `scale`, turned to evenly spaced angles. */
+  function turnedSilhouettes(ref, scale) {
+    const reach = Math.ceil(Math.max(...ref.points.map(([x, y]) => Math.hypot(x, y))) * scale) + 2;
+    const size = 2 * reach + 1;
+    const cells = new Set(ref.points.map(([x, y]) => Math.floor(y) * 65536 + Math.floor(x)));
+    const steps = ref.aspect > 1.3 ? 48 : 12;
+    const shapes = [];
+    for (let k = 0; k < steps; k++) {
+      const cos = Math.cos((2 * Math.PI * k) / steps);
+      const sin = Math.sin((2 * Math.PI * k) / steps);
+      const grid = new Uint8Array(size * size);
+      const area = [];
+      for (let y = -reach; y <= reach; y++) {
+        for (let x = -reach; x <= reach; x++) {
+          const u = (x * cos + y * sin) / scale;
+          const v = (-x * sin + y * cos) / scale;
+          if (!cells.has(Math.floor(v) * 65536 + Math.floor(u))) continue;
+          grid[(y + reach) * size + x + reach] = 1;
+          area.push([x, y]);
+        }
+      }
+      const rim = []; // cells just outside the outline
+      for (let y = 1; y < size - 1; y++) {
+        for (let x = 1; x < size - 1; x++) {
+          const i = y * size + x;
+          if (!grid[i] && (grid[i - 1] || grid[i + 1] || grid[i - size] || grid[i + size])) {
+            rim.push([x - reach, y - reach]);
+          }
+        }
+      }
+      shapes.push({ area, rim });
+    }
+    return { shapes, reach };
+  }
+
+  /**
+   * Explains a blob as about `expected` copies of the example's silhouette. Copies are
+   * placed one at a time where they cover the most and line up with free edges,
+   * then each is re-placed given the others.
+   */
+  function fitSilhouettes(mask, box, ref, expected) {
+    // Small enough to be fast, large enough to keep thin objects visible.
+    const scale = Math.min(1, Math.max(Math.sqrt(260 / ref.area), 4.5 / (2 * ref.innerRadius)));
+    const { shapes, reach } = turnedSilhouettes(ref, scale);
+    const pad = reach + 1;
+    const cols = Math.ceil(box.width * scale) + 2 * pad;
+    const rows = Math.ceil(box.height * scale) + 2 * pad;
+    const cover = new Int16Array(cols * rows).fill(-1); // -1 outside, else copies on it
+    for (let y = 0; y < rows - 2 * pad; y++) {
+      for (let x = 0; x < cols - 2 * pad; x++) {
+        const sx = Math.min(box.width - 1, Math.floor((x + 0.5) / scale));
+        const sy = Math.min(box.height - 1, Math.floor((y + 0.5) / scale));
+        if (mask.data[(sy + 1) * mask.cols + sx + 1]) cover[(y + pad) * cols + x + pad] = 0;
+      }
+    }
+    const flat = shapes.map(({ area, rim }) => ({
+      area: Int32Array.from(area, ([x, y]) => y * cols + x),
+      rim: Int32Array.from(rim, ([x, y]) => y * cols + x),
+    }));
+    const score = (shape, at) => {
+      let free = 0;
+      for (let i = 0; i < shape.area.length; i++) if (cover[at + shape.area[i]] === 0) free++;
+      const fill = free / shape.area.length;
+      if (fill < 0.4) return -1;
+      let edge = 0;
+      for (let i = 0; i < shape.rim.length; i++) if (cover[at + shape.rim[i]] !== 0) edge++;
+      return 2 * fill - 1 + (0.6 * edge) / shape.rim.length;
+    };
+
+    const spots = [];
+    const stride = Math.max(1, Math.ceil(Math.sqrt((cols * rows * flat.length) / 400000)));
+    flat.forEach((shape, k) => {
+      for (let y = pad; y < rows - pad; y += stride) {
+        for (let x = pad; x < cols - pad; x += stride) {
+          const at = y * cols + x;
+          const value = score(shape, at);
+          if (value > 0.3) spots.push({ k, at, x, y, value });
+        }
+      }
+    });
+    spots.sort((a, b) => b.value - a.value);
+    spots.length = Math.min(spots.length, 12000);
+
+    const paint = (spot, delta) => {
+      for (const offset of flat[spot.k].area) if (cover[spot.at + offset] >= 0) cover[spot.at + offset] += delta;
+      // Only spots close enough to overlap this copy change their score.
+      for (const other of spots) {
+        if (Math.abs(other.x - spot.x) > 2 * reach || Math.abs(other.y - spot.y) > 2 * reach) continue;
+        other.value = score(flat[other.k], other.at);
+      }
+    };
+    const bestSpot = () => {
+      let best = spots[0];
+      for (const spot of spots) if (spot.value > best.value) best = spot;
+      return best;
+    };
+    // Area left unexplained plus area explained twice or outside the blob.
+    const cost = (placed) => {
+      let total = 0;
+      for (const value of cover) if (value >= 0) total += Math.abs(value - 1);
+      for (const spot of placed) for (const offset of flat[spot.k].area) if (cover[spot.at + offset] < 0) total++;
+      return total;
+    };
+    const settle = (placed) => {
+      for (let sweep = 0; sweep < 3; sweep++) {
+        let moved = false;
+        for (let i = 0; i < placed.length; i++) {
+          paint(placed[i], -1);
+          const spot = bestSpot();
+          if (spot.value > placed[i].value + 1e-6) {
+            placed[i] = spot;
+            moved = true;
+          }
+          paint(placed[i], 1);
+        }
+        if (!moved) break;
+      }
+    };
+    // The example is rarely the exact average size, so nearby counts are tried too.
+    const least = Math.max(1, Math.round(expected * 0.88));
+    const most = Math.max(least, Math.round(expected * 1.12));
+    const current = [];
+    let placed = [];
+    let lowest = Infinity;
+    while (spots.length && current.length < most) {
+      const spot = bestSpot();
+      if (spot.value < 0) break;
+      paint(spot, 1);
+      current.push(spot);
+      if (current.length < least) continue;
+      settle(current);
+      const value = cost(current);
+      if (value < lowest) [placed, lowest] = [[...current], value];
+    }
+    for (const spot of current) paint(spot, -1);
+    for (const spot of placed) paint(spot, 1);
+    return placed.map((spot) => {
+      const { k, x, y } = spot;
+      paint(spot, -1);
+      const { value } = spot;
+      paint(spot, 1);
+      return {
+        x: box.x + (x - pad + 0.5) / scale,
+        y: box.y + (y - pad + 0.5) / scale,
+        fit: value,
+        cells: shapes[k].area.map(([dx, dy]) => [
+          Math.floor(box.x + (x - pad + dx + 0.5) / scale),
+          Math.floor(box.y + (y - pad + dy + 0.5) / scale),
+        ]),
+      };
+    });
+  }
+
+  function meanColor(lab, cells) {
+    const sum = [0, 0, 0];
+    let n = 0;
+    for (const [x, y] of cells) {
+      if (x < 0 || y < 0 || x >= lab.cols || y >= lab.rows) continue;
+      const i = (y * lab.cols + x) * 3;
+      for (let k = 0; k < 3; k++) sum[k] += lab.data[i + k];
+      n++;
+    }
+    return sum.map((v) => v / Math.max(1, n));
+  }
+
+  /**
+   * Turns a blob of several objects into one point per object. The number comes
+   * from the area; peaks are trusted when they agree with it, and otherwise the
+   * example's silhouette is fitted that many times.
+   */
+  function splitCluster(cv, lab, mask, box, ref, refs, expected) {
+    const count = Math.round(expected);
+    const pieces = splitAtPeaks(cv, lab, mask, box, ref);
+    // More peaks than the area allows: the smallest leftovers are not objects.
+    pieces.sort((a, b) => b.area - a.area);
+    while (pieces.length > count && pieces[pieces.length - 1].area < 0.55 * ref.area) pieces.pop();
+    if (pieces.length > 1 && Math.abs(pieces.length - expected) <= Math.max(0.7, 0.2 * expected)) {
+      const even = pieces.filter((p) => areaTerm(p, ref) < 0.8).length;
+      if (even >= 0.8 * pieces.length) {
+        return pieces.map((p) => ({ x: p.x, y: p.y, score: colorScore(p, refs), estimated: false, crowded: isLong(ref) }));
+      }
+    }
+    const fitted = fitSilhouettes(mask, box, ref, expected);
+    if (!fitted.length) {
+      const score = colorScore(describe(cv, lab, mask, box), refs);
+      return spreadPoints(mask, box, count).map((p) => ({ ...p, score, estimated: true, crowded: true }));
+    }
+    return fitted.map((p) => ({
+      x: p.x,
+      y: p.y,
+      score: colorScore({ color: meanColor(lab, p.cells) }, refs),
+      estimated: p.fit < 0.7,
+      crowded: true,
+    }));
   }
 
   /** Spreads `count` points over a blob that could not be split (k-means). */
@@ -413,7 +828,7 @@
    * @param cv     initialised OpenCV.js module
    * @param image  { data: RGBA bytes, width, height }
    * @param rects  1-3 rectangles { x, y, width, height } in image pixels
-   * @returns { candidates: [{ id, x, y, score, estimated }], radius, warnings }
+   * @returns { candidates: [{ id, x, y, score, estimated, crowded? }], radius, warnings }
    */
   function analyze(cv, image, rects) {
     return withScope((own) => {
@@ -429,38 +844,34 @@
       cv.cvtColor(lab, lab, cv.COLOR_RGB2Lab);
 
       // 1. Background: colour around the examples, then followed over the photo.
-      const ring = [[], [], []];
-      forEachSample(examples, width, height, false, (i) => {
-        for (let k = 0; k < 3; k++) ring[k].push(lab.data[i * 3 + k]);
-      });
-      if (!ring[0].length) return { candidates: [], radius: 0, warnings: ['exampleNotFound'] };
-      const seed = ring.map((channel) => percentile(channel, 0.5));
+      // One colour per example: the light may differ between them.
+      const seeds = examples.map((example) => findBackgroundColor(lab, example, examples));
+      if (seeds.includes(null)) return { candidates: [], radius: 0, warnings: ['exampleNotFound'] };
       const contrasts = [];
-      forEachSample(examples, width, height, true, (i) => {
-        const c = i * 3;
-        contrasts.push(colorDistance(lab.data[c], lab.data[c + 1], lab.data[c + 2], ...seed));
+      examples.forEach((example, k) => {
+        forEachSample([example], width, height, true, (i) => {
+          const c = i * 3;
+          contrasts.push(colorDistance(lab.data[c], lab.data[c + 1], lab.data[c + 2], ...seeds[k]));
+        });
       });
-      const tolerance = Math.max(4, Math.min(22, 0.4 * percentile(contrasts, 0.75)));
+      const tolerance = Math.max(4, Math.min(22, 0.4 * percentile(contrasts, 0.85)));
       const objectSize = Math.max(...examples.map((r) => Math.max(r.width, r.height)));
-      const background = estimateBackground(cv, own, lab, examples, seed, tolerance, objectSize);
+      const background = estimateBackground(cv, own, lab, examples, seeds, tolerance, objectSize);
 
       // 2. Foreground: distance to that background, threshold learned on the examples.
       const distMat = own(new cv.Mat(height, width, cv.CV_8UC1));
       const dist = distMat.data;
-      const p = lab.data;
-      const q = background.data;
-      for (let i = 0, c = 0; i < size; i++, c += 3) {
-        const dL = (p[c] - q[c]) * L_SCALE;
-        const da = p[c + 1] - q[c + 1];
-        const db = p[c + 2] - q[c + 2];
-        dist[i] = Math.min(255, DIST_GAIN * Math.sqrt(dL * dL + da * da + db * db));
+      measureDistance(lab.data, background.data, dist, false);
+      if (!looksLikeShadow(lab, background, dist, examples)) {
+        measureDistance(lab.data, background.data, dist, true);
       }
       const hist = new Float64Array(256);
       const ringDist = [];
       forEachSample(examples, width, height, true, (i) => hist[dist[i]]++);
       forEachSample(examples, width, height, false, (i) => {
         hist[dist[i]]++;
-        ringDist.push(dist[i]);
+        // Neighbouring objects in the ring are not background noise.
+        if (dist[i] < 1.5 * DIST_GAIN * tolerance) ringDist.push(dist[i]);
       });
       const noiseMedian = percentile(ringDist, 0.5);
       const noiseSpread = percentile(ringDist.map((d) => Math.abs(d - noiseMedian)), 0.5);
@@ -474,27 +885,16 @@
         cv.morphologyEx(mask, mask, cv.MORPH_OPEN, kernel(3));
         cv.morphologyEx(mask, mask, cv.MORPH_CLOSE, kernel(shortSide >= 60 ? 5 : 3));
       }
-      // Large enough for washers and nuts, too small for gaps between objects.
-      const exampleArea = Math.min(...examples.map((r) => r.width * r.height));
-      fillSmallHoles(cv, own, mask, 0.35 * exampleArea);
+      fillObjectHoles(cv, own, mask, examples);
 
       const labels = own(new cv.Mat());
       const stats = own(new cv.Mat());
       const components = cv.connectedComponentsWithStats(mask, labels, stats, own(new cv.Mat()), 8, cv.CV_32S);
 
       // 3. Learn the examples.
-      const refs = examples
-        .map((rect) => learnExample(cv, lab, mask, labels, stats, dist, rect))
-        .filter(Boolean);
+      let refs = examples.map((rect) => learnExample(cv, lab, labels, stats, dist, rect)).filter(Boolean);
       if (!refs.length) return { candidates: [], radius: 0, warnings: ['exampleNotFound'] };
-      const maxArea = Math.max(...refs.map((r) => r.area));
       const minArea = Math.min(...refs.map((r) => r.area));
-      const meanArea = refs.reduce((sum, r) => sum + r.area, 0) / refs.length;
-
-      // 4. Score every blob, splitting the ones that hold several objects.
-      const candidates = [];
-      const add = (point, score, estimated) =>
-        candidates.push({ id: candidates.length, x: point.x, y: point.y, score, estimated });
       let specks = 0;
       const blobs = [];
       for (let i = 1; i < components; i++) {
@@ -503,27 +903,27 @@
         else blobs.push([i, box]);
       }
       blobs.sort((a, b) => b[1].area - a[1].area);
-      for (const [i, box] of blobs.slice(0, MAX_COMPONENTS)) {
+      blobs.length = Math.min(blobs.length, MAX_COMPONENTS);
+      const exampleTouching = refs.some((ref) => ref.touching);
+      refs = refs.map((ref) => (ref.touching ? refineExample(cv, lab, labels, blobs, dist, ref) : ref));
+      const maxArea = Math.max(...refs.map((r) => r.area));
+      const meanArea = refs.reduce((sum, r) => sum + r.area, 0) / refs.length;
+
+      // 4. Score every blob, splitting the ones that hold several objects.
+      const candidates = [];
+      for (const [i, box] of blobs) {
         if (box.area > MAX_CLUSTER * meanArea) continue;
         const local = extractMask(cv, labels, i, box);
         try {
           const blob = describe(cv, lab, local, box);
           const ref = refs.reduce((a, b) => (colorTerm(blob, b) < colorTerm(blob, a) ? b : a));
-          const color = colorTerm(blob, ref);
           const expected = blob.area / meanArea;
           const sameShape = shapeTerm(blob, ref) < 0.3 && ref.area >= 80;
-          if (blob.area <= 1.5 * maxArea || (expected < 4 && sameShape) || color > 3) {
-            add(blob, dissimilarity(blob, refs, true), false);
-            continue;
-          }
-          const pieces = splitCluster(cv, lab, local, box, ref, expected);
-          if (pieces) {
-            for (const piece of pieces) add(piece, dissimilarity(piece, refs, false), false);
-          } else if (expected < 1.7) {
-            add(blob, dissimilarity(blob, refs, true), false);
-          } else {
-            for (const point of spreadPoints(local, box, Math.round(expected))) add(point, color, true);
-          }
+          const single = blob.area <= 1.5 * maxArea || (expected < 4 && sameShape) || colorTerm(blob, ref) > 3;
+          const found = single
+            ? [{ x: blob.x, y: blob.y, score: dissimilarity(blob, refs), estimated: false }]
+            : splitCluster(cv, lab, local, box, ref, refs, expected);
+          candidates.push(...found);
         } finally {
           local.delete();
         }
@@ -536,7 +936,11 @@
       // 5. Judge the photo.
       const accepted = candidates.filter((c) => c.score <= 1);
       const warnings = [];
-      if (accepted.filter((c) => c.estimated).length > 0.15 * accepted.length) warnings.push('touching');
+      if (exampleTouching) warnings.push('exampleTouching');
+      // Peaks separate compact objects well; silhouettes on a pile are less certain.
+      if (accepted.filter((c) => c.crowded).length > 0.15 * accepted.length) {
+        warnings.push(refs.some(isLong) ? 'touchingLong' : 'touching');
+      }
       if (specks > 20 + 2 * accepted.length || noiseSpread > 12) warnings.push('busyBackground');
       if (Math.max(...refs.map((r) => r.contrast)) < 12) warnings.push('lowContrast');
       if (minArea < 60) warnings.push('smallObject');

@@ -6,12 +6,17 @@ import { DEFAULT_SENSITIVITY, Tally } from './tally.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_EXAMPLES = 3;
+const MARK_HINT = 'Arraste um retângulo em volta de um objeto solto, sem encostar em outro. Amplie com dois dedos.';
 const MIN_EXAMPLE_SIDE = 8; // image pixels
 
 const WARNINGS = {
   exampleNotFound:
     'Não consegui separar o objeto do fundo nesse exemplo. Marque outro, com uma pequena folga em volta.',
-  touching: 'Há objetos encostados: os pontos laranja são estimativas. Confira a contagem.',
+  exampleTouching:
+    'O exemplo encosta em outro objeto, e isso atrapalha medir o tamanho. Se houver um solto, marque-o como exemplo.',
+  touching: 'Há objetos encostados: confira os pontos. Espalhar as peças antes da foto melhora o resultado.',
+  touchingLong:
+    'Objetos compridos encostados são difíceis de separar. Espalhe-os e tire outra foto, ou confira ponto por ponto.',
   busyBackground: 'O fundo tem muita textura e a contagem pode estar errada. Prefira um fundo liso.',
   lowContrast: 'Os objetos quase se confundem com o fundo. Um fundo de outra cor ajuda.',
   smallObject: 'Os objetos estão pequenos demais na foto. Chegue mais perto ou divida em mais fotos.',
@@ -43,7 +48,8 @@ function setBusy(text) {
 
 function showWarnings(codes) {
   $('warning').hidden = !codes.length;
-  $('warning').textContent = codes.map((code) => WARNINGS[code]).join(' ');
+  // Two at most: the photo needs the space, and the first ones matter most.
+  $('warning').textContent = codes.slice(0, 2).map((code) => WARNINGS[code]).join(' ');
 }
 
 // ---------- screens ----------
@@ -76,7 +82,7 @@ function startMarking() {
   showScreen('editor');
   setStage('mark');
   $('total').textContent = '';
-  $('hint').textContent = 'Arraste um retângulo em volta de um objeto. Use dois dedos para ampliar.';
+  $('hint').textContent = MARK_HINT;
   showWarnings([]);
   setBusy('');
   view.show(photo, 'mark');
@@ -118,7 +124,7 @@ function renderExamples() {
   showWarnings([]);
   setBusy('');
   $('hint').textContent = !examples.length
-    ? 'Arraste um retângulo em volta de um objeto. Use dois dedos para ampliar.'
+    ? MARK_HINT
     : examples.length < MAX_EXAMPLES
       ? 'Toque em Contar. Se os objetos variam de cor ou posição, marque mais um exemplo.'
       : 'Toque em Contar.';

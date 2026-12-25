@@ -76,14 +76,13 @@ test('separates touching discs', () => {
   assertFound(analyze(cv, render({ background: WHITE, objects }), [rectAround(objects[3])]), objects);
 });
 
-test('estimates blobs that cannot be split and warns about them', () => {
+test('separates sticks lying flush side by side and warns about them', () => {
   const color = [215, 185, 130];
   const objects = scatter({ shape: 'stick', count: 10, color }).map((o) => ({ ...o, angle: 0, scale: 1 }));
   for (let i = 0; i < 6; i++) objects.push({ shape: 'stick', color, x: 500, y: 400 + i * 14 });
   const result = analyze(cv, render({ background: [40, 44, 60], objects }), [rectAround(objects[2])]);
   assert.equal(accepted(result).length, 16);
-  assert.equal(accepted(result).filter((c) => c.estimated).length, 6);
-  assert.ok(result.warnings.includes('touching'));
+  assert.deepEqual(result.warnings, ['touchingLong']);
 });
 
 test('reports when the rectangle holds no object', () => {

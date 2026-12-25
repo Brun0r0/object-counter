@@ -9,7 +9,7 @@ Offline PWA that counts objects in a photo from one example you mark on the imag
 
 Photos never leave the device. After the first visit, everything works without a connection.
 
-It works best with separate objects on a plain background. Touching objects are split when possible and otherwise estimated by area (orange markers). The app warns when a photo looks unsuitable.
+It works best with objects spread over a plain background. Touching objects are separated too, but mark a loose one as the example: its size and outline are what the pile is measured with. Long objects such as spoons should not touch. Orange markers are estimates. The app warns when a photo looks unsuitable.
 
 ## Publish on GitHub Pages
 
@@ -56,8 +56,9 @@ npm run test:e2e  # full flow in Chromium, including offline
 1. Shrink the photo to 1600 px and convert it to Lab colour.
 2. Learn the background colour around the example and follow it across the photo, so uneven light is tolerated.
 3. Separate the foreground with a threshold learned from the example.
-4. Split blobs of touching objects with a distance transform, or estimate them by area.
-5. Score each candidate by area, shape and colour difference from the examples. The slider only changes the accepted score, so it is instant.
+   Shadows (darker, same tint) are played down unless the object itself looks like one.
+4. Split blobs of touching objects. The blob's area divided by the example's area says how many to expect. Distance transform peaks, spaced by the example's thickness, are used when they agree with that number; otherwise copies of the example's silhouette are fitted to the blob, which handles long objects.
+5. Score each candidate by area, outline and colour difference from the examples. Colour counts less for shiny objects and for those with the right size and outline. The slider only changes the accepted score, so it is instant.
 
 ### Measuring accuracy
 
