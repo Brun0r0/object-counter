@@ -57,7 +57,7 @@ npm run test:e2e  # full flow in Chromium, including offline
 1. Shrink the photo to 1600 px and convert it to Lab colour.
 2. Learn the background colour around the example and follow it across the photo, so uneven light is tolerated.
 3. Separate the foreground with a threshold learned from the example.
-   Shadows and reflections (same tint, darker or washed out) are played down unless the object itself looks like one. Objects of two colours keep their fainter part.
+   Shadows and reflections (same tint as the background, darker or washed out) are ignored, unless the object itself has no tint of its own: strong shadows of grey, white or black objects can still be counted. Objects of two colours keep their fainter part.
 4. Split blobs of touching objects. The blob's area divided by the example's area says how many to expect. Distance transform peaks, spaced by the example's thickness, are used when they agree with that number; otherwise copies of the example's silhouette are fitted to the blob, which handles long objects.
 5. Score each candidate by size, outline and colour, none of which depends on rotation. All three must agree. Colour compares both the average and the mix, so a red and yellow match is not confused with a yellow stain. When the example touches a neighbour, loose objects that would fill the same rectangle at some angle are measured instead. The slider only changes the accepted score, so it is instant.
 

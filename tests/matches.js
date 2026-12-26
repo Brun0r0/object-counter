@@ -1,6 +1,7 @@
 /*
  * Synthetic photo of matches on a pale, slightly textured table with two light
  * reflections: loose ones in every direction plus crossed and touching heaps.
+ * `cast` adds the hard shadow of a side lamp: { dx, dy, depth, tint }.
  */
 'use strict';
 
@@ -41,7 +42,7 @@ function texture(rand, width, height, cell) {
   };
 }
 
-function renderMatches({ seed = 1, loose = 22, heaped = 18, distractors = 0, glare = 1, grain = 9, stick = [222, 184, 112], width = 1200, height = 1600 } = {}) {
+function renderMatches({ seed = 1, loose = 22, heaped = 18, distractors = 0, glare = 1, grain = 9, stick = [222, 184, 112], cast = null, width = 1200, height = 1600 } = {}) {
   const rand = random(seed);
   const matches = [];
   const clear = (m, room) => matches.every((o) => {
@@ -90,12 +91,26 @@ function renderMatches({ seed = 1, loose = 22, heaped = 18, distractors = 0, gla
       }
     }
   });
+  /** Share of the lamp hidden from this table pixel, soft over about 3 px. */
+  const castAt = (x, y) => {
+    if (!cast) return 0;
+    let hidden = 0;
+    for (let b = -1; b <= 1; b++) {
+      for (let a = -1; a <= 1; a++) {
+        const sx = x - cast.dx + a;
+        const sy = y - cast.dy + b;
+        if (sx >= 0 && sy >= 0 && sx < width && sy < height && owner[sy * width + sx] >= 0) hidden++;
+      }
+    }
+    return hidden / 9;
+  };
   const data = new Uint8ClampedArray(width * height * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const k = owner[y * width + x];
       let rgb = [196, 184, 168];
       let shine = 0;
+      let tint = 0;
       const grainHere = grain * (0.6 * coarse(x, y) + 0.8 * streak(x * 0.2, y));
       for (const [lx, ly, r] of lights) {
         shine += glare * 0.75 * Math.exp(-(((x - lx * width) / r) ** 2 + ((y - ly * height) / (r * 0.8)) ** 2) * 2);
@@ -113,14 +128,19 @@ function renderMatches({ seed = 1, loose = 22, heaped = 18, distractors = 0, gla
           const i = (y - d) * width + x - d;
           if (x >= d && y >= d && owner[i] >= 0) light -= s;
         }
+        tint = castAt(x, y);
+        if (tint) {
+          light *= 1 - cast.depth * tint;
+          shine *= 1 - tint;
+        }
         for (const o of others) {
           if (Math.hypot(x - o.x, y - o.y) < o.r) rgb = [stick, [168, 42, 38], [90, 120, 160]][o.kind];
         }
       }
-      shine = Math.min(0.92, shine);
+      shine = Math.max(0, Math.min(0.92, shine));
       const n = (rand() + rand() - 1) * 7;
       const i = (y * width + x) * 4;
-      for (let c = 0; c < 3; c++) data[i + c] = rgb[c] * light * (1 - shine) + 252 * shine + n;
+      for (let c = 0; c < 3; c++) data[i + c] = rgb[c] * light * (1 - shine) * (1 + tint * ((cast?.tint || [0, 0, 0])[c])) + 252 * shine + n;
       data[i + 3] = 255;
     }
   }

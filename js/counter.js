@@ -211,18 +211,22 @@
   }
 
   /**
-   * True when the pixel is the background under other light: darker with the same
-   * tint (a cast shadow), or washed out towards white (a reflection).
+   * How far a pixel's tint is from the background's, whatever the light. A cast
+   * shadow is the background darkened and a reflection is it washed out towards
+   * white: both change lightness and scale the tint, so both score near zero.
    */
+  function tintDifference(p, q, c) {
+    const scale = p[c] < q[c] ? p[c] / Math.max(1, q[c]) : (255 - p[c]) / Math.max(1, 255 - q[c]);
+    const da = p[c + 1] - 128 - (q[c + 1] - 128) * scale;
+    const db = p[c + 2] - 128 - (q[c + 2] - 128) * scale;
+    return Math.hypot(da, db);
+  }
+
+  /** True when the pixel is just the background under other light. */
   function isLightChange(p, q, c) {
-    let tint;
-    if (p[c] < q[c]) {
-      tint = p[c] / Math.max(1, q[c]);
-      if (tint < 0.5) return false;
-    } else tint = (255 - p[c]) / Math.max(1, 255 - q[c]);
-    const da = p[c + 1] - 128 - (q[c + 1] - 128) * tint;
-    const db = p[c + 2] - 128 - (q[c + 2] - 128) * tint;
-    return Math.hypot(da, db) < 5;
+    // Shadows are lit by the surroundings, so deep ones drift a little in tint.
+    const depth = Math.max(0, 1 - p[c] / Math.max(1, q[c]));
+    return depth < 0.85 && tintDifference(p, q, c) < 5 + 6 * depth;
   }
 
   /** Per-pixel colour distance from `q` to `p`, optionally playing down shadows and reflections. */
@@ -232,18 +236,33 @@
       const da = p[c + 1] - q[c + 1];
       const db = p[c + 2] - q[c + 2];
       const distance = DIST_GAIN * Math.sqrt(dL * dL + da * da + db * db);
-      dist[i] = Math.min(255, softenLight && isLightChange(p, q, c) ? 0.3 * distance : distance);
+      dist[i] = Math.min(255, softenLight && isLightChange(p, q, c) ? 0.1 * distance : distance);
     }
   }
 
-  /** Whether the example itself could pass for a change of light (grey or white). */
+  /**
+   * Whether the example itself could pass for a change of light (grey, white or
+   * black). Its own shadow may be stronger than the object, so what counts is
+   * whether enough of the rectangle, from side to side, has a tint of its own.
+   */
   function looksLikeLight(lab, background, dist, examples) {
-    const inside = [];
-    forEachSample(examples, lab.cols, lab.rows, true, (i) => inside.push(i));
-    const least = objectValues(inside.map((i) => dist[i])).reduce((a, b) => Math.min(a, b));
-    const object = inside.filter((i) => dist[i] >= least);
-    const similar = object.filter((i) => isLightChange(lab.data, background.data, i * 3)).length;
-    return similar > 0.55 * object.length;
+    const p = lab.data;
+    const q = background.data;
+    return examples.some((example) => {
+      const inside = [];
+      forEachSample([example], lab.cols, lab.rows, true, (i) => inside.push(i));
+      const least = objectValues(inside.map((i) => dist[i])).reduce((a, b) => Math.min(a, b));
+      const light = inside.filter((i) => dist[i] >= least && isLightChange(p, q, i * 3)).length;
+      const tinted = inside.filter((i) => tintDifference(p, q, i * 3) > 8 && !isLightChange(p, q, i * 3));
+      const span = (values, length) => (percentile(values, 0.97) - percentile(values, 0.03)) / length;
+      return (
+        tinted.length < Math.max(9, 0.25 * light) ||
+        // Along the longer side only: the margin around a thin object is wide in the other.
+        (example.width >= example.height
+          ? span(tinted.map((i) => i % lab.cols), example.width)
+          : span(tinted.map((i) => Math.floor(i / lab.cols)), example.height)) < 0.6
+      );
+    });
   }
 
   /**

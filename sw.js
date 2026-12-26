@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '3';
+const APP_VERSION = '4';
 const ENGINE_VERSION = '4.12.0';
 const PREFIX = 'object-counter-';
 const APP_CACHE = `${PREFIX}app-${APP_VERSION}`;

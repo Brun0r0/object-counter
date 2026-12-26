@@ -23,11 +23,18 @@ function check(options, pick) {
 
 const LOOSE = { loose: true, index: 3 };
 const HEAPED = { loose: false, index: 2 };
+const LAMP = { dx: 12, dy: 16, depth: 0.68 }; // hard shadows, apart from their match
+const COOL = { dx: 12, dy: 14, depth: 0.55, tint: [-0.08, 0, 0.1] };
 const PALE = [216, 190, 140]; // sticks almost the colour of the table
 
 for (const seed of [1, 2]) {
   test(`finds every loose match (seed ${seed})`, () => check({ seed }, LOOSE));
   test(`finds them when the example is in a heap (seed ${seed})`, () => check({ seed }, HEAPED));
   test(`finds pale matches (seed ${seed})`, () => check({ seed, stick: PALE }, LOOSE));
+  for (const index of [3, 9]) {
+    test(`does not count shadows (seed ${seed}, example ${index})`, () => check({ seed, cast: LAMP }, { loose: true, index }));
+  }
+  test(`does not count bluish shadows (seed ${seed})`, () => check({ seed, cast: COOL }, HEAPED));
+  test(`tells pale matches from shadows (seed ${seed})`, () => check({ seed, stick: PALE, cast: LAMP }, LOOSE));
   test(`ignores spots with the colours of a match (seed ${seed})`, () => check({ seed, distractors: 12 }, LOOSE));
 }
